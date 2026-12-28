@@ -8,16 +8,30 @@ import {AcceptingReceiver, RejectingReceiver, ReenteringReceiver} from "./helper
 
 contract TimeLockMerkleDropH19Test is DropTestBase {
     function testFixedParametersAndMetadata() public view {
-        assertEq(drop.DROP_HOUR(), 19);
-        assertEq(drop.UNLOCK_AT(), UNLOCK);
-        assertEq(drop.EXPIRES_AT(), EXPIRY);
-        assertEq(drop.EXPIRES_AT() - drop.UNLOCK_AT(), 86_400);
-        assertEq(drop.MERKLE_ROOT(), ROOT);
-        assertEq(drop.symbol(), "TLMD19");
-        assertEq(drop.totalSupply(), 0);
-        assertEq(drop.owner(), OWNER);
+        assertEq(production.DROP_HOUR(), 19);
+        assertEq(production.UNLOCK_AT(), UNLOCK);
+        assertEq(production.EXPIRES_AT(), EXPIRY);
+        assertEq(production.EXPIRES_AT() - production.UNLOCK_AT(), 86_400);
+        assertEq(production.MERKLE_ROOT(), ROOT);
+        assertEq(production.symbol(), "TLMD19");
+        assertEq(production.totalSupply(), 0);
+        assertEq(production.owner(), OWNER);
+        assertFalse(production.isClaimed(0));
+        assertFalse(production.isClaimed(type(uint256).max));
+        // The fixture differs from production only in the root word.
+        assertEq(drop.MERKLE_ROOT(), TEST_ROOT);
+        assertEq(address(drop).code.length, address(production).code.length);
         _assertUnclaimed(0);
         _assertUnclaimed(type(uint256).max);
+    }
+
+    function testEtchedFixtureDiffersFromProductionOnlyInRootWord() public {
+        TimeLockMerkleDropH19 copy = new TimeLockMerkleDropH19();
+        uint256 forward = _etchRoot(copy, ROOT, TEST_ROOT);
+        assertEq(address(copy).code, address(drop).code, "fixture bytes");
+        uint256 backward = _etchRoot(copy, TEST_ROOT, ROOT);
+        assertEq(forward, backward, "same number of root words swapped");
+        assertEq(address(copy).code, address(production).code, "round trip restores production bytes");
     }
 
     function testWindowBoundaries() public {
@@ -34,51 +48,101 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
 
     function testClaimRevertsOneSecondBeforeUnlock() public {
         vm.expectRevert(TimeLockMerkleDropH19.NotYetUnlocked.selector);
-        drop.claim(19, ROOT, new bytes32[](0));
+        drop.claim(19, LEAF_A, _proofA());
         _assertUnclaimed(19);
     }
 
     function testClaimAtUnlockStoresRecordAndEmitsAllFields() public {
         vm.warp(UNLOCK);
         vm.expectEmit(true, true, true, true, address(drop));
-        emit TimeLockMerkleDropH19.DropClaimed(19, 19, alice, ROOT, uint64(UNLOCK));
+        emit TimeLockMerkleDropH19.DropClaimed(19, 19, alice, LEAF_A, uint64(UNLOCK));
         _claim(19, alice);
         assertTrue(drop.isClaimed(19));
-        _assertRecord(19, alice, ROOT, uint64(UNLOCK));
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
     }
 
     function testClaimAtLastValidSecond() public {
         vm.warp(EXPIRY - 1);
         vm.expectEmit(true, true, true, true, address(drop));
-        emit TimeLockMerkleDropH19.DropClaimed(19, 256, bob, ROOT, uint64(EXPIRY - 1));
+        emit TimeLockMerkleDropH19.DropClaimed(19, 256, bob, LEAF_A, uint64(EXPIRY - 1));
         _claim(256, bob);
         assertTrue(drop.isClaimed(256));
-        _assertRecord(256, bob, ROOT, uint64(EXPIRY - 1));
+        _assertRecord(256, bob, LEAF_A, uint64(EXPIRY - 1));
+    }
+
+    function testEveryTestLeafClaimsWithItsOwnProof() public {
+        vm.warp(UNLOCK);
+        address carol = makeAddr("carol");
+        vm.prank(alice);
+        drop.claim(0, LEAF_A, _proofA());
+        vm.prank(bob);
+        drop.claim(1, LEAF_B, _proofB());
+        vm.prank(carol);
+        drop.claim(2, LEAF_C, _proofC());
+        _assertRecord(0, alice, LEAF_A, uint64(UNLOCK));
+        _assertRecord(1, bob, LEAF_B, uint64(UNLOCK));
+        _assertRecord(2, carol, LEAF_C, uint64(UNLOCK));
     }
 
     function testClaimRevertsExactlyAtExpiry() public {
         vm.warp(EXPIRY);
         vm.expectRevert(TimeLockMerkleDropH19.DropExpired.selector);
-        drop.claim(19, ROOT, new bytes32[](0));
+        drop.claim(19, LEAF_A, _proofA());
         _assertUnclaimed(19);
     }
 
     function testClaimRevertsAfterExpiry() public {
         vm.warp(type(uint256).max);
         vm.expectRevert(TimeLockMerkleDropH19.DropExpired.selector);
-        drop.claim(type(uint256).max, ROOT, new bytes32[](0));
+        drop.claim(type(uint256).max, LEAF_A, _proofA());
         _assertUnclaimed(type(uint256).max);
+    }
+
+    /// @dev The public root with an empty proof satisfies the plain OpenZeppelin predicate but
+    ///      proves no membership; claim() must refuse it on the production bytecode at both ends
+    ///      of the window, at a small index and at the maximum index.
+    function testProductionRejectsRootAsLeafWithEmptyProof() public {
+        bytes32[] memory empty = new bytes32[](0);
+        assertTrue(production.verifyLeaf(ROOT, empty), "plain predicate accepts root as leaf");
+
+        vm.warp(UNLOCK);
+        vm.prank(address(0xBAD));
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        production.claim(7, ROOT, empty);
+        assertFalse(production.isClaimed(7));
+        (address claimant, bytes32 leaf, uint64 claimedAt) = production.claimRecord(7);
+        assertEq(claimant, address(0));
+        assertEq(leaf, bytes32(0));
+        assertEq(claimedAt, 0);
+
+        vm.warp(EXPIRY - 1);
+        vm.prank(address(0xBAD));
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        production.claim(type(uint256).max, ROOT, empty);
+        assertFalse(production.isClaimed(type(uint256).max));
+    }
+
+    function testEmptyProofRejectedEvenWhenVerifyLeafPasses() public {
+        bytes32[] memory empty = new bytes32[](0);
+        assertTrue(drop.verifyLeaf(TEST_ROOT, empty));
+        vm.warp(UNLOCK);
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        drop.claim(19, TEST_ROOT, empty);
+        _assertUnclaimed(19);
+        // A genuine member is unaffected and can still take the index afterwards.
+        _claim(19, alice);
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
     }
 
     function testInvalidLeafDoesNotConsumeIndexOrEmitClaim() public {
         vm.warp(UNLOCK);
         vm.recordLogs();
         vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
-        drop.claim(19, bytes32(uint256(1)), new bytes32[](0));
+        drop.claim(19, bytes32(uint256(1)), _proofA());
         assertEq(vm.getRecordedLogs().length, 0);
         _assertUnclaimed(19);
         _claim(19, alice);
-        _assertRecord(19, alice, ROOT, uint64(UNLOCK));
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
     }
 
     function testInvalidNonEmptyProofDoesNotConsumeIndex() public {
@@ -86,9 +150,20 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         bytes32[] memory proof = new bytes32[](2);
         proof[0] = keccak256("invalid sibling one");
         proof[1] = keccak256("invalid sibling two");
-        assertFalse(drop.verifyLeaf(ROOT, proof));
+        assertFalse(drop.verifyLeaf(LEAF_A, proof));
         vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
-        drop.claim(19, ROOT, proof);
+        drop.claim(19, LEAF_A, proof);
+        _assertUnclaimed(19);
+    }
+
+    function testWrongSiblingOrderIsRejected() public {
+        vm.warp(UNLOCK);
+        bytes32[] memory proof = new bytes32[](2);
+        proof[0] = LEAF_C;
+        proof[1] = LEAF_B;
+        assertFalse(drop.verifyLeaf(LEAF_A, proof));
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        drop.claim(19, LEAF_A, proof);
         _assertUnclaimed(19);
     }
 
@@ -98,8 +173,8 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         vm.warp(UNLOCK + 1);
         vm.prank(bob);
         vm.expectRevert(TimeLockMerkleDropH19.AlreadyClaimed.selector);
-        drop.claim(19, ROOT, new bytes32[](0));
-        _assertRecord(19, alice, ROOT, uint64(UNLOCK));
+        drop.claim(19, LEAF_B, _proofB());
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
     }
 
     function testDuplicateErrorPrecedesInvalidProof() public {
@@ -119,15 +194,17 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         vm.warp(UNLOCK - 1);
         vm.expectRevert(TimeLockMerkleDropH19.NotYetUnlocked.selector);
         drop.claim(19, bytes32(0), new bytes32[](0));
-        _assertRecord(19, alice, ROOT, uint64(UNLOCK));
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
     }
 
+    /// @dev Documented limitation of the briefed interface: a leaf is bound to neither an index
+    ///      nor a caller, so one genuine proof records at any unused index.
     function testProofIsReusableAtDistinctIndicesByDifferentCallers() public {
         vm.warp(UNLOCK);
         _claim(0, alice);
         _claim(1, bob);
-        _assertRecord(0, alice, ROOT, uint64(UNLOCK));
-        _assertRecord(1, bob, ROOT, uint64(UNLOCK));
+        _assertRecord(0, alice, LEAF_A, uint64(UNLOCK));
+        _assertRecord(1, bob, LEAF_A, uint64(UNLOCK));
         assertTrue(drop.isClaimed(0));
         assertTrue(drop.isClaimed(1));
     }
@@ -141,7 +218,7 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         }
         for (uint256 i; i < indices.length; ++i) {
             assertTrue(drop.isClaimed(indices[i]));
-            _assertRecord(indices[i], alice, ROOT, uint64(UNLOCK));
+            _assertRecord(indices[i], alice, LEAF_A, uint64(UNLOCK));
         }
         _assertUnclaimed(2);
         _assertUnclaimed(253);
@@ -152,15 +229,18 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
     }
 
     function testVerifyLeafIgnoresWindowAndClaimStatus() public {
-        bytes32[] memory proof = new bytes32[](0);
-        assertTrue(drop.verifyLeaf(ROOT, proof));
+        bytes32[] memory proof = _proofA();
+        assertTrue(drop.verifyLeaf(LEAF_A, proof));
         assertFalse(drop.verifyLeaf(bytes32(0), proof));
+        assertFalse(drop.verifyLeaf(LEAF_B, proof));
         vm.warp(UNLOCK);
         _claim(19, alice);
-        assertTrue(drop.verifyLeaf(ROOT, proof));
+        assertTrue(drop.verifyLeaf(LEAF_A, proof));
         vm.warp(EXPIRY);
-        assertTrue(drop.verifyLeaf(ROOT, proof));
+        assertTrue(drop.verifyLeaf(LEAF_A, proof));
         assertFalse(drop.verifyLeaf(bytes32(0), proof));
+        // verifyLeaf is the verbatim OpenZeppelin predicate; only claim() adds the empty-proof gate.
+        assertTrue(production.verifyLeaf(ROOT, new bytes32[](0)));
     }
 
     function testClaimDoesNotPayMintOrChargeFees() public {
@@ -178,7 +258,7 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         vm.warp(UNLOCK);
         vm.prank(alice);
         (bool success,) = address(drop).call{value: 1 wei}(
-            abi.encodeCall(TimeLockMerkleDropH19.claim, (19, ROOT, new bytes32[](0)))
+            abi.encodeCall(TimeLockMerkleDropH19.claim, (19, LEAF_A, _proofA()))
         );
         assertFalse(success);
         assertEq(address(drop).balance, 0);
@@ -349,7 +429,7 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         vm.prank(OWNER);
         drop.sweepAfterExpiry(payable(bob));
         assertTrue(drop.isClaimed(19));
-        _assertRecord(19, alice, ROOT, uint64(UNLOCK));
+        _assertRecord(19, alice, LEAF_A, uint64(UNLOCK));
         assertEq(drop.totalSupply(), 0);
     }
 
@@ -363,12 +443,12 @@ contract TimeLockMerkleDropH19Test is DropTestBase {
         ];
         vm.startPrank(OWNER);
         for (uint256 i; i < calls.length; ++i) {
-            (bool success,) = address(drop).call(calls[i]);
+            (bool success,) = address(production).call(calls[i]);
             assertFalse(success);
         }
         vm.stopPrank();
-        assertEq(drop.owner(), OWNER);
-        assertEq(drop.MERKLE_ROOT(), ROOT);
-        assertEq(drop.totalSupply(), 0);
+        assertEq(production.owner(), OWNER);
+        assertEq(production.MERKLE_ROOT(), ROOT);
+        assertEq(production.totalSupply(), 0);
     }
 }

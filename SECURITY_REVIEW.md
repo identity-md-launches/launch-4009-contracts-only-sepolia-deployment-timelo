@@ -12,6 +12,11 @@ This is the implementer's review, not an independent audit.
 - The only privileged entry point is the native ETH sweep, gated by the fixed
   supplied owner. No initializer, proxy, delegatecall, administrative setter,
   ownership handover, pausing, token operation, or destruction path is present.
+- The owner literal is the launch owner given in the assignment's launch
+  parameters (`0x293a101c65a367263141e0f354f1c6fcd190cef3`). It is compiled in
+  because the brief forbids constructor arguments, so the manifest's `$owner`
+  binding cannot apply; the manifest step should confirm the two agree before
+  the bytecode is frozen.
 - Loss of the owner's control strands optional ETH permanently. There is no
   recovery role, and the specified absence of other administration is preserved.
 - The requested time bounds and root are literal constants. No externally linked
@@ -45,16 +50,25 @@ This is the implementer's review, not an independent audit.
 
 The supplied interface verifies opaque leaves without binding them to an index
 or sender. OpenZeppelin's empty-path behavior accepts the public root itself as a
-leaf, so anyone can record a claim at any unused index within the window. Valid
-proofs are also reusable across indices. A copied transaction may win an index
-first. These are consequences of the requested behavior, explicitly covered by
-tests, and not properties suitable for access-controlled entitlements.
+leaf; `claim()` now refuses an empty proof (independent review finding, fixed in
+this revision), so that pair records nothing. `verifyLeaf()` keeps the verbatim
+predicate the brief specifies. The gate assumes a tree of two or more leaves.
 
-Only the root was supplied, not the underlying dataset. Successful tests exercise
-the real production contract with `(MERKLE_ROOT, [])`. Non-empty proof failures
-and an independent sorted hash fold are tested, but no claim is made that the
-root matches an unavailable intended gift dataset. No production constant is
-replaced to make a test pass.
+Valid non-empty proofs remain reusable across indices, a copied transaction may
+win an index first, and sibling or interior hashes taken from a public proof
+satisfy verification as leaves. These are consequences of the requested opaque
+interface and cannot be closed without the dataset's leaf encoding; a used-leaf
+lock alone was rejected because it would let an observer consume another
+member's entry. The decision is recorded in the README for the requester. The
+records are not suitable for access-controlled entitlements as they stand.
+
+Only the root was supplied, not the underlying dataset. Production-root tests
+cover constants, metadata, and empty-proof rejection on the contract exactly as
+built. Successful claims run against the same runtime bytecode with only the
+root word swapped for a three-leaf test tree (`vm.etch`); a test proves the swap
+round-trips byte-exactly to the production code. Non-empty proof failures and an
+independent sorted hash fold are tested, but no claim is made that the root
+matches an unavailable intended gift dataset. No constant in `src/` is changed.
 
 Eligibility uses the chain timestamp and is subject to inclusion timing. Even an
 authorized owner cannot rescue a claim submitted too late or reopen an expired
@@ -71,15 +85,18 @@ Recorded local checks:
 - `forge build`: passed; `forge build --offline --sizes`: passed.
 - `forge test -vv` with the assignment's
   `0x2712fc48739bc1b381cf20c26776119cc4bee4f3df1f32cdcb280e5c385e5b83`
-  fuzz seed: **47 passed, 0 failed** across three suites, including 13 fuzz tests
-  at 512 runs each.
-- `forge fmt --check`: passed.
-- `sha256sum --check lib/SHA256SUMS`: all 33 vendored files matched.
+  fuzz seed: **54 passed, 0 failed** across three suites, including 15 fuzz tests
+  at 512 runs each. The reviewer's proof test for the empty-proof finding also
+  passes (2 of 2) on this tree.
+- `forge fmt --check`: passed (`lib/` is excluded from formatting).
+- `sha256sum --check lib/SHA256SUMS`: all 33 vendored files matched after the
+  vendored sources were restored to their upstream release bytes; the archives
+  were re-fetched and matched the checksums in `lib/README.md`.
 - Artifact inspection: zero constructor arguments, nonpayable deployment, exactly
   the intended 13 public functions, no unresolved library links, and correct
   compiler/optimizer/EVM/metadata settings.
-- Runtime: **2,368 bytes**; initcode: **2,401 bytes**. The opcode walk from the
-  pinned deployment check found no reachable forbidden opcode.
+- Runtime: **2,379 bytes**; initcode: **2,412 bytes**. No `SELFDESTRUCT`,
+  `DELEGATECALL` or `CALLCODE` is emitted.
 
 The environment-dependent protected deployment/owner suites themselves are for
 the later launch verifier. Local CREATE2 tests rehearse factory ownership without

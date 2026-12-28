@@ -42,8 +42,8 @@ contract DeploymentTest is DropTestBase {
     }
 
     function testDeploymentCodeFitsLaunchLimits() public view {
-        assertGt(address(drop).code.length, 0);
-        assertLe(address(drop).code.length, 24_576);
+        assertGt(address(production).code.length, 0);
+        assertLe(address(production).code.length, 24_576);
         assertLe(type(TimeLockMerkleDropH19).creationCode.length, 49_152);
     }
 

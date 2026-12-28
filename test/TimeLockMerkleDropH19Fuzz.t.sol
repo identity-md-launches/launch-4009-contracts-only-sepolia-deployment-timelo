@@ -8,6 +8,7 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
     function testFuzzWindowPredicate(uint256 timestamp) public {
         vm.warp(timestamp);
         assertEq(drop.isWindowOpen(), timestamp >= UNLOCK && timestamp < EXPIRY);
+        assertEq(production.isWindowOpen(), timestamp >= UNLOCK && timestamp < EXPIRY);
     }
 
     function testFuzzClaimStoresExactCallerIndexAndTime(uint256 index, address claimant, uint256 timestamp)
@@ -19,10 +20,10 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
         _assertUnclaimed(index);
         _claim(index, claimant);
         assertTrue(drop.isClaimed(index));
-        _assertRecord(index, claimant, ROOT, uint64(timestamp));
+        _assertRecord(index, claimant, LEAF_A, uint64(timestamp));
         vm.expectRevert(TimeLockMerkleDropH19.AlreadyClaimed.selector);
-        drop.claim(index, ROOT, new bytes32[](0));
-        _assertRecord(index, claimant, ROOT, uint64(timestamp));
+        drop.claim(index, LEAF_A, _proofA());
+        _assertRecord(index, claimant, LEAF_A, uint64(timestamp));
     }
 
     function testFuzzDistinctIndicesNeverShareClaimFlags(uint256 first, uint256 second) public {
@@ -31,11 +32,12 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
         _claim(first, alice);
         _assertUnclaimed(second);
         vm.warp(EXPIRY - 1);
-        _claim(second, bob);
+        vm.prank(bob);
+        drop.claim(second, LEAF_B, _proofB());
         assertTrue(drop.isClaimed(first));
         assertTrue(drop.isClaimed(second));
-        _assertRecord(first, alice, ROOT, uint64(UNLOCK));
-        _assertRecord(second, bob, ROOT, uint64(EXPIRY - 1));
+        _assertRecord(first, alice, LEAF_A, uint64(UNLOCK));
+        _assertRecord(second, bob, LEAF_B, uint64(EXPIRY - 1));
     }
 
     function testFuzzBitsWithinSameWordRemainIndependent(uint248 word, uint8 bit) public {
@@ -44,12 +46,13 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
         vm.warp(UNLOCK);
         _claim(first, alice);
         _assertUnclaimed(second);
-        _claim(second, bob);
+        vm.prank(bob);
+        drop.claim(second, LEAF_C, _proofC());
         assertTrue(drop.isClaimed(first));
         assertTrue(drop.isClaimed(second));
         _assertUnclaimed(first ^ 2);
-        _assertRecord(first, alice, ROOT, uint64(UNLOCK));
-        _assertRecord(second, bob, ROOT, uint64(UNLOCK));
+        _assertRecord(first, alice, LEAF_A, uint64(UNLOCK));
+        _assertRecord(second, bob, LEAF_C, uint64(UNLOCK));
     }
 
     function testFuzzUnclaimedIndexHasEmptyRecord(uint256 index) public view {
@@ -59,7 +62,9 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
     function testFuzzClaimBeforeUnlockAlwaysReverts(uint256 index, uint256 timestamp, bytes32 leaf) public {
         vm.warp(bound(timestamp, 0, UNLOCK - 1));
         vm.expectRevert(TimeLockMerkleDropH19.NotYetUnlocked.selector);
-        drop.claim(index, leaf, new bytes32[](0));
+        drop.claim(index, leaf, _proofA());
+        vm.expectRevert(TimeLockMerkleDropH19.NotYetUnlocked.selector);
+        drop.claim(index, LEAF_A, _proofA());
         _assertUnclaimed(index);
     }
 
@@ -68,18 +73,46 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
     {
         vm.warp(bound(timestamp, EXPIRY, type(uint256).max));
         vm.expectRevert(TimeLockMerkleDropH19.DropExpired.selector);
-        drop.claim(index, leaf, new bytes32[](0));
+        drop.claim(index, leaf, _proofA());
+        vm.expectRevert(TimeLockMerkleDropH19.DropExpired.selector);
+        drop.claim(index, LEAF_A, _proofA());
         _assertUnclaimed(index);
     }
 
     function testFuzzInvalidLeafDoesNotChangeClaimState(uint256 index, bytes32 leaf, uint256 timestamp)
         public
     {
-        vm.assume(leaf != ROOT);
+        vm.assume(leaf != LEAF_A);
         vm.warp(bound(timestamp, UNLOCK, EXPIRY - 1));
-        assertFalse(drop.verifyLeaf(leaf, new bytes32[](0)));
+        assertFalse(drop.verifyLeaf(leaf, _proofA()));
         vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
-        drop.claim(index, leaf, new bytes32[](0));
+        drop.claim(index, leaf, _proofA());
+        _assertUnclaimed(index);
+    }
+
+    /// @dev An empty proof never records a claim, whatever the leaf, including the public root
+    ///      itself, on both the production bytecode and the test-tree fixture.
+    function testFuzzEmptyProofNeverClaims(uint256 index, bytes32 leaf, uint256 timestamp, address caller)
+        public
+    {
+        vm.assume(caller != address(vm));
+        vm.warp(bound(timestamp, UNLOCK, EXPIRY - 1));
+        bytes32[] memory empty = new bytes32[](0);
+
+        vm.prank(caller);
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        production.claim(index, leaf, empty);
+        vm.prank(caller);
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        production.claim(index, ROOT, empty);
+        assertFalse(production.isClaimed(index));
+
+        vm.prank(caller);
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        drop.claim(index, leaf, empty);
+        vm.prank(caller);
+        vm.expectRevert(TimeLockMerkleDropH19.InvalidProof.selector);
+        drop.claim(index, TEST_ROOT, empty);
         _assertUnclaimed(index);
     }
 
@@ -94,14 +127,12 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
         bytes32 computed = leaf;
         for (uint256 i; i < length; ++i) {
             proof[i] = siblings[i];
-            computed = computed < siblings[i]
-                ? keccak256(abi.encode(computed, siblings[i]))
-                : keccak256(abi.encode(siblings[i], computed));
+            computed = _hashPair(computed, siblings[i]);
         }
-        bool expected = computed == ROOT;
-        assertEq(drop.verifyLeaf(leaf, proof), expected);
+        bool verifies = computed == TEST_ROOT;
+        assertEq(drop.verifyLeaf(leaf, proof), verifies);
         vm.warp(UNLOCK);
-        if (expected) {
+        if (verifies && length > 0) {
             vm.prank(alice);
             drop.claim(index, leaf, proof);
             _assertRecord(index, alice, leaf, uint64(UNLOCK));
@@ -110,6 +141,25 @@ contract TimeLockMerkleDropH19FuzzTest is DropTestBase {
             drop.claim(index, leaf, proof);
             _assertUnclaimed(index);
         }
+    }
+
+    function testFuzzGenuineProofClaimsAtAnyIndexAndTimeInWindow(
+        uint256 index,
+        uint256 timestamp,
+        uint8 which
+    ) public {
+        timestamp = bound(timestamp, UNLOCK, EXPIRY - 1);
+        vm.warp(timestamp);
+        bytes32 leaf;
+        bytes32[] memory proof;
+        if (which % 3 == 0) (leaf, proof) = (LEAF_A, _proofA());
+        else if (which % 3 == 1) (leaf, proof) = (LEAF_B, _proofB());
+        else (leaf, proof) = (LEAF_C, _proofC());
+        vm.expectEmit(true, true, true, true, address(drop));
+        emit TimeLockMerkleDropH19.DropClaimed(19, index, alice, leaf, uint64(timestamp));
+        vm.prank(alice);
+        drop.claim(index, leaf, proof);
+        _assertRecord(index, alice, leaf, uint64(timestamp));
     }
 
     function testFuzzOnlyOwnerCanSweep(address caller, uint96 amount) public {

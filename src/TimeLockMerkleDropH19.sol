@@ -7,7 +7,8 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// @title TimeLockMerkleDropH19
 /// @notice Hour 19 of the cee.wtf Secret Santa: a timed, non-token Merkle claim registry.
 /// @dev Leaves are opaque: neither index nor msg.sender is bound to the leaf by this contract.
-///      In particular, OpenZeppelin verification accepts MERKLE_ROOT with an empty proof.
+///      `verifyLeaf` is the plain OpenZeppelin predicate, which accepts MERKLE_ROOT with an empty
+///      proof; `claim` additionally refuses an empty proof so that pair records nothing.
 contract TimeLockMerkleDropH19 is ReentrancyGuard {
     uint8 public constant DROP_HOUR = 19;
     uint256 public constant UNLOCK_AT = 1798718400;
@@ -93,12 +94,15 @@ contract TimeLockMerkleDropH19 is ReentrancyGuard {
 
     /// @notice Records the first successful claim for an index during [UNLOCK_AT, EXPIRES_AT).
     /// @dev Checks intentionally preserve the specified time / duplicate / proof error precedence.
+    ///      An empty proof is rejected: with no siblings OpenZeppelin reduces to `leaf == MERKLE_ROOT`,
+    ///      and the root is public, so that pair proves no membership. Any tree with two or more
+    ///      leaves gives every leaf a non-empty proof, so no genuine member is affected.
     ///      No external calls, payments, token transfers, or fees occur here.
     function claim(uint256 index, bytes32 leaf, bytes32[] calldata proof) external {
         if (block.timestamp < UNLOCK_AT) revert NotYetUnlocked();
         if (block.timestamp >= EXPIRES_AT) revert DropExpired();
         if (isClaimed(index)) revert AlreadyClaimed();
-        if (!MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
+        if (proof.length == 0 || !MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
 
         _claimedBitmap[index >> 8] |= uint256(1) << (index & 255);
         // Successful claims are strictly below EXPIRES_AT, which fits in uint64.

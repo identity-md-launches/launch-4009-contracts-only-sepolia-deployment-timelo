@@ -14,3 +14,5 @@ runs = 512
 
 [fmt]
 line_length = 110
+# Vendored upstream sources stay byte-identical to their release so lib/SHA256SUMS keeps verifying.
+ignore = ["lib/**"]

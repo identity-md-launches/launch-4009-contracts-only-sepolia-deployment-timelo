@@ -28,10 +28,16 @@ always zero; this is not an ERC-20 or an ERC-721.
 | `owner()` | `0x293a101C65A367263141E0F354f1c6fCD190CEf3` |
 | Protocol token / fees | None / zero |
 
-The owner is the address supplied in the assignment's launch parameters. It is
-baked into the contract to satisfy the zero-argument constructor, and cannot be
-transferred or renounced. Neither the factory, `msg.sender`, nor `tx.origin`
-selects the owner. There are no initializers, external constructor calls, chain
+The owner is the launch owner stated in the assignment's launch parameters
+("Owner: 0x293a101c65a367263141e0f354f1c6fcd190cef3", the value `$owner`
+resolves to for this launch). Because the brief requires a zero-argument
+constructor, that address is compiled in as a constant instead of arriving as a
+`$owner` constructor argument, and it cannot be transferred or renounced.
+Neither the factory, `msg.sender`, nor `tx.origin` selects the owner. Before the
+bytecode is frozen, the manifest step should confirm that this literal equals the
+owner it would otherwise write as `$owner`; if the owner changes, the constant
+must change and the contract must be rebuilt, since nothing can alter it after
+deployment. There are no initializers, external constructor calls, chain
 checks, or timestamp checks in construction. Deployment succeeds before, during,
 and after the window; late deployment does **not** reopen claims.
 
@@ -47,7 +53,8 @@ are inlined, and contracts under `test/` are local testing helpers.
 1. Before `UNLOCK_AT`: `NotYetUnlocked()`.
 2. At or after `EXPIRES_AT`: `DropExpired()`.
 3. If the index was claimed: `AlreadyClaimed()`.
-4. If `MerkleProof.verify(proof, MERKLE_ROOT, leaf)` is false: `InvalidProof()`.
+4. If `proof` is empty, or `MerkleProof.verify(proof, MERKLE_ROOT, leaf)` is
+   false: `InvalidProof()`.
 
 On success, a packed bitmap marks the index and a permanent record stores the
 caller, supplied leaf, and `uint64(block.timestamp)`. The timestamp conversion is
@@ -77,17 +84,40 @@ from an index, sender, payload, or chain ID, and there is no index range limit o
 leaf-wide replay lock. A valid proof can therefore be reused at another index,
 and the first transaction claiming an index wins, including copied transactions.
 
-In particular, the exact requested OpenZeppelin predicate accepts
-`leaf = MERKLE_ROOT` with an empty proof. Anyone can use that pair for any unused
-index during the window. This behavior is preserved and explicitly tested.
-Do not treat these records alone as a whitelist, identity check, or exclusive
-entitlement to a gift or asset. No ETH or token entitlement follows from a claim.
+**Empty proofs are refused by `claim()`.** The plain OpenZeppelin predicate
+accepts `leaf = MERKLE_ROOT` with an empty proof, because with no siblings it
+reduces to `leaf == MERKLE_ROOT`, and the root is public. `verifyLeaf()` keeps
+that verbatim behavior, as the brief specifies, but `claim()` additionally
+reverts `InvalidProof()` whenever `proof.length == 0`, so that pair records
+nothing. Assumption: the hour-19 tree has at least two leaves, so every genuine
+leaf has a non-empty proof and no member is affected. If the dataset were a
+single leaf equal to the root, the only valid proof would be the empty one and
+no claim could succeed; in that case the requester must say so and the gate
+would have to be removed, accepting that the drop is then open to anyone.
 
-The original dataset, leaf encoding, and non-empty membership proofs were not
-provided. The tests use the fixed production root with the valid empty proof for
-successful claims; they do not mock verification, replace the root, or claim to
-validate an unavailable dataset. Fuzz tests also compare arbitrary proof paths
-against an independent sorted hash fold and check failed proofs are atomic.
+**Leaves remain opaque.** The contract does not bind a leaf to an index or to
+the caller, does not mark a leaf as used, and does not distinguish terminal
+leaves from interior nodes. Once one genuine `(leaf, proof)` is public, anyone
+can copy it to another unused index, front-run the same calldata, or use its
+sibling and interior hashes as leaves. Closing this needs the dataset's leaf
+encoding, which the brief does not give (for example, if leaves commit to
+`(index, account)`, `claim()` could require
+`leaf == keccak256(bytes.concat(keccak256(abi.encode(index, msg.sender))))`).
+A used-leaf lock on its own is deliberately not added: with sibling hashes
+usable as leaves, it would let an observer permanently consume another member's
+entry. This is an open decision for the requester. Until then, do not treat
+these records alone as a whitelist, identity check, or exclusive entitlement to
+a gift or asset. No ETH or token entitlement follows from a claim.
+
+The original dataset and its proofs were not provided. Tests therefore run two
+instances: `production`, the contract exactly as built, used for every
+production-root assertion (constants, empty-proof rejection, metadata, size), and
+`drop`, the same runtime bytecode with only the 32-byte `MERKLE_ROOT` literal
+swapped for the root of a three-leaf test tree (via `vm.etch`), used to exercise
+successful claims with genuine non-empty proofs. A test checks the swap is a
+byte-exact round trip to the production code. No verification logic is mocked
+and no constant in `src/` is changed. Fuzz tests also compare arbitrary proof
+paths against an independent sorted hash fold and check failed proofs are atomic.
 
 ## Optional ETH and owner responsibility
 
@@ -134,10 +164,14 @@ forge fmt --check
 ```
 
 The configured fuzz count is 512 per fuzz test. Tests cover boundary timestamps,
-event fields and records, error ordering, invalid proofs, duplicate claims,
-bitmap collisions and maximum indices, authorization, ETH conservation, failing
-recipients, reentrancy, and CREATE2 deployment with fixed ownership. All tests are
-local, isolated, and independent of ordering and chain state.
+event fields and records, error ordering, invalid and empty proofs, duplicate
+claims, bitmap collisions and maximum indices, authorization, ETH conservation,
+failing recipients, reentrancy, and CREATE2 deployment with fixed ownership. All
+tests are local, isolated, and independent of ordering and chain state.
+
+`forge fmt` is configured to ignore `lib/`, so the vendored sources stay
+byte-identical to their upstream releases and `sha256sum --check lib/SHA256SUMS`
+keeps passing.
 
 Dependency versions, upstream links, archive checksums, and licenses are listed
 in [lib/README.md](lib/README.md). [SECURITY_REVIEW.md](SECURITY_REVIEW.md) records
