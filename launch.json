@@ -1,0 +1,10 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "TimeLockMerkleDropH19",
+      "constructorArgs": []
+    }
+  ],
+  "notes": "TimeLockMerkleDropH19 (TLMD19) records one claim per index for Hour 19 of the cee.wtf Secret Santa drop on Sepolia. Claims open at 12:00 UTC on 31 December 2026 and close at 12:00 UTC on 1 January 2027. The contract charges no fees and issues no tokens. Proofs are independent of the caller and index. The Merkle root, claim window and owner are fixed in the contract. Only the owner can sweep any ETH balance, starting at expiry."
+}
