@@ -6,5 +6,5 @@
       "constructorArgs": []
     }
   ],
-  "notes": "TimeLockMerkleDropH19 (TLMD19) records one claim per index for Hour 19 of the cee.wtf Secret Santa drop on Sepolia. Claims open at 12:00 UTC on 31 December 2026 and close at 12:00 UTC on 1 January 2027. The contract charges no fees and issues no tokens. Proofs are independent of the caller and index. The Merkle root, claim window and owner are fixed in the contract. Only the owner can sweep any ETH balance, starting at expiry."
+  "notes": "TimeLockMerkleDropH19 (TLMD19) records one claim per index for Hour 19 of the cee.wtf Secret Santa drop on Sepolia. Claims open at 12:00 UTC on 31 December 2026 and close at 12:00 UTC on 1 January 2027. The contract charges no fees and issues no tokens. Proofs are independent of the caller and index, and claim() refuses an empty proof. The Merkle root, claim window and owner are fixed in the contract: the constructor takes no arguments, and owner() is the launch owner 0x293a101C65A367263141E0F354f1c6fCD190CEf3. Only the owner can sweep any ETH balance, starting at expiry."
 }
